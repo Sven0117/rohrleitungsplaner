@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rohrleitungsplaner</title>
-<meta name="theme-color" content="#ffffff"><meta name="app-version" content="202612141111">
+<meta name="theme-color" content="#ffffff"><meta name="app-version" content="202612141217">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-32.png"><link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Rohrplaner">
 <!-- Später auf GitHub Pages Manifest verlinken und Service Worker über HTTPS registrieren. -->
@@ -176,16 +176,43 @@ function ordered(parts){
  const rank=f=>f.at==='anfang'?-1:f.at==='ende'?1:0
  return [...parts].sort((a,b)=>rank(a)-rank(b)||(rank(a)?0:a.x-b.x))
 }
+function endDirection(v,{dir,vector,winkel}){
+ const u=unit(v),[n,o,h]=u,k=Math.hypot(n,o)
+ let target=vector??dirs[dir]
+ if(!target&&k>1e-10){
+  const right=[-o/k,n/k,0],up=[-n*h/k,-o*h/k,k]
+  target={rechts:right,links:right.map(x=>-x),hoch:up,runter:up.map(x=>-x)}[dir]
+ }
+ check(Array.isArray(target)&&target.length===3&&target.every(Number.isFinite)&&len(target)>0,'Richtung des Endbogens prüfen.')
+ const a=angle(u,target)
+ check(a>0&&a<180,'Andere Richtung für den Endbogen wählen.')
+ if(winkel==null)return unit(target)
+ check(Number.isFinite(winkel)&&winkel>0&&winkel<180,'Winkel zwischen 0° und 180° eingeben.')
+ const side=unit(add(target,u,-dot(target,u)))
+ return add(u.map(x=>x*Math.cos(winkel*rad)),side,Math.sin(winkel*rad))
+}
+function endStep(e,u,L){
+ return {v:u.map(x=>x*L),parts:e.ende==='flansch'?[{k:'Flansch (einzeln)',at:'ende',w:e.w}]:[]}
+}
 function plan(p){
  check(Object.hasOwn(DB,p.db)&&Number.isInteger(p.size),'Rohrliste prüfen.')
  let db=DB[p.db],rows=db?.rohr,row=rows?.[p.size],g=p.g,pt=[0,0,0],prev=null,bom=[],cuts=[],legs=[],warnings=[],joins=[]
  check(row&&['Auto','lang','kurz','frei'].includes(p.rule)&&p.r>0&&g>=0&&[p.r,g].every(Number.isFinite)&&Array.isArray(p.steps),'Leitungsdaten prüfen.')
  function item(name,q=1){let b=bom.find(x=>x.name===name);if(!b)bom.push(b={id:bom.length+1,name,q:0});b.q+=q;return b.id}
  function dim(type){let list=db[type].filter(x=>x.dn===row.dn);return list.find(x=>x.abm===row.abm)?.abm||(list[0]?.abm||'')+' (Maß prüfen)'}
- p.steps.forEach((s,i)=>{
+ const steps=p.steps.slice()
+ steps.forEach((s,i)=>{
+ if(s.endbogen){
+  check(i>0&&i===steps.length-1&&prev?.a,'Endbogen nur als letzte Strecke möglich.')
+  const e=s.endbogen
+  check(['offen','flansch'].includes(e.ende)&&!s.parts?.length&&!s.etage,'Endbogen prüfen.')
+  s=endStep(e,s.v,prev.t+(e.ende==='flansch'?g+e.w:0))
+ }
  let v=s.v,L=len(v),u=unit(v),end=add(pt,v),parts=[],start=0,from=prev?.name||'Start',left=prev?.t||0
  check(v.length===3&&v.every(Number.isFinite)&&L>0&&Number.isFinite(L)&&Array.isArray(s.parts),'Strecke prüfen.')
- let next=p.steps[i+1],a=next?angle(v,next.v):0
+ let next=steps[i+1]
+ if(next?.endbogen)steps[i+1]=next={...next,v:endDirection(v,next.endbogen)}
+ let a=next?angle(v,next.v):0
  check(a<180,'Direkte Umkehr ist nicht möglich.')
  let fittings=ordered(s.parts).map(f=>({...f})),out=row
  for(let f of fittings){
@@ -240,7 +267,6 @@ function plan(p){
  let etage=s.etage&&etageGeom(s.etage)
  if(etage){
   check(len(add(etage.vector,v,-1))<1e-6,'Etagenmaße prüfen.')
-  if(!next||angle(next.v,s.etage.main))warnings.push('Bitte nach der Etage eine Strecke in Hauptrichtung anfügen.')
  }
  legs.push({etage,pt,end,u,L,parts,bend:prev});pt=end
  })
@@ -330,7 +356,7 @@ function draw(m,W,H,camera){
  const legs=m.legs.map((l,i)=>{
   let A=project(l.pt),B=project(l.end),v=iso(l.u),d=len(v)>1e-8?unit(v):[1,0],n=[-d[1],d[0]]
   let at=t=>project(add(l.pt,l.u,t)),bend=l.bend?.a?l.bend:null
-  let t=bend?Math.min(bend.t,l.L*.48,m.legs[i+1].L*.48):0
+  let t=bend?(p.steps[i+1]?.endbogen?Math.min(bend.t,l.L):Math.min(bend.t,l.L*.48,m.legs[i+1].L*.48)):0
   lines.push([A,B,4])
   return {...l,A,B,d,n,at,t,bend}
  })
@@ -397,6 +423,7 @@ function draw(m,W,H,camera){
  for(let [i,l] of legs.entries()){
   let {A,B,pt,end,u,etage:e}=l
   l.side=1
+  if(p.steps[i]?.endbogen)continue
   let vectors=e?.axes
   if(!e){
    let active=u.map((x,j)=>Math.abs(x)>1e-8?j:-1).filter(j=>j>=0)
@@ -455,7 +482,7 @@ function draw(m,W,H,camera){
    let segs=[[a,b,1],...[A,B].map(p=>[add(p,shift,7),add(p,shift,dist+6),1])]
    if(segs.some(([a,b])=>[a,b].some(([x,y])=>x<9||y<9||x>W-9||y>H-9)))continue
    for(let side of [1,-1]){
-    let o=textAt(add(mid(a,b),n,sign*side*16),fmt(L),d,17)
+    let o=textAt(add(mid(a,b),n,sign*side*16),fmt(L),d,p.steps[i]?.endbogen?14:17)
     options.push({...o,sign,segs,penalty:(side<0?2:0)+Math.abs(dist-preferred)*.06})
    }
   }
@@ -586,11 +613,11 @@ function rollSketch(){
 function etageFields(i=p.steps.length){
  stepIndex=i
  let e=p.steps[i]?.etage
- mainAxis=unit(p.steps[i-1]?.v||e?.main||dirs.Nord)
+ mainAxis=p.steps[i-1]?.endbogen?plan(p).legs[i-1].u:unit(p.steps[i-1]?.v||e?.main||dirs.Nord)
  mode=!e||e.vorlauf!=null?'Vorlauf':e.angle
  if(!modes.includes(mode))mode='frei'
  let size=p.size
- for(let s of p.steps.slice(0,i))for(let f of ordered(s.parts))if(f.k==='Reduzierung')size=f.size
+ for(let s of p.steps.slice(0,i))for(let f of ordered(s.parts||[]))if(f.k==='Reduzierung')size=f.size
  let r=radius(p,DB[p.db].rohr[size])
  return '<div id="etage" oninput="previewEtage()"><b>Hauptrichtung</b><div class="row" id="mainAxis"></div>'+
  '<div class="row" id="entryMode"></div><div class="row" id="modes"></div><div id="free">'+input('freeAngle','Winkel °',e?.angle??45)+'</div>'+
@@ -643,6 +670,10 @@ function cutHint(o){
 }
 function putStep(i=p.steps.length){
  change(q=>{
+  if(i===q.steps.length&&q.steps.at(-1)?.endbogen){
+   const {u,L}=plan(q).legs.at(-1)
+   q.steps[i-1]=endStep(q.steps[i-1].endbogen,u,L)
+  }
   let s=q.steps[i]??={parts:[]}
   if(direction==='Etage'||tab===1){
    let {etage,v}=readEtage()
@@ -651,8 +682,47 @@ function putStep(i=p.steps.length){
   plan(q);tab=0
  })
 }
+function endWidthId(i){
+ let size=p.size
+ for(const s of p.steps.slice(0,i))for(const f of ordered(s.parts))if(f.k==='Reduzierung')size=f.size
+ return 'Flansch (einzeln) DN '+DB[p.db].rohr[size].dn
+}
+function endDialog(i=p.steps.length){
+ const e=p.steps[i]?.endbogen,v=p.steps[i-1].v
+ const options=[...Object.keys(dirs),'links','rechts','hoch','runter']
+ if(e?.vector)options.push('Vektor')
+ const choices=options.map(dir=>{
+  let disabled=''
+  try{endDirection(v,dir==='Vektor'?e:{dir})}catch{disabled='disabled'}
+  return '<option '+disabled+(!disabled&&dir===(e?.dir??(e?.vector?'Vektor':'rechts'))?' selected':'')+'>'+dir+'</option>'
+ }).join('')
+ const angles={auto:'Aus Richtung',w90:'90°',w60:'60°',w45:'45°',w30:'30°',frei:'Frei'}
+ const a=e?.winkel,w=e?.w||widths()[endWidthId(i)]||''
+ modal('Bogen am Ende','<label>Richtung (Blick in Fließrichtung)<select id="endDir">'+choices+'</select></label>'+
+  select('endAngle','Winkel',angles,a==null?'auto':'w'+a in angles?'w'+a:'frei','endFields()')+
+  '<div id="freeBox">'+input('freeAngle','Freier Winkel · °',a??'')+'</div>'+
+  select('endType','Ende am Bogen',{flansch:'Flansch direkt am Bogen',offen:'Schweißende (offen)'},e?.ende,'endFields()')+
+  '<div id="widthBox">'+input('endWidth','Bördel-Baulänge · mm',w)+'</div>'+
+  (e?btn('Löschen','change(q=>q.steps.pop())','bad'):''),'putEnd('+i+')')
+ endFields()
+}
+function endFields(){
+ $('freeBox').hidden=val('endAngle')!=='frei'
+ $('widthBox').hidden=val('endType')==='offen'
+}
+function putEnd(i){
+ const before=p,id=endWidthId(i)
+ change(q=>{
+  const dir=val('endDir'),a=val('endAngle'),ende=val('endType')
+  const target=dir==='Vektor'?{vector:q.steps[i].endbogen.vector}:{dir}
+  const winkel=a==='auto'?null:a==='frei'?num('freeAngle'):+a.slice(1)
+  q.steps[i]={parts:[],endbogen:{...target,winkel,ende,w:ende==='offen'?0:num('endWidth')}}
+ })
+ if(p!==before&&p.steps[i].endbogen.w)try{localStorage.setItem(widthKey,JSON.stringify({...widths(),[id]:p.steps[i].endbogen.w}))}catch{}
+}
 function controls(v=[1000,0,0],index=p.steps.length){
- return '<div class="dirs">'+ways.slice(0,index===p.steps.length&&p.steps.at(-1)?.etage&&desc(p.steps.at(-1).etage.main)==='Versatz'?10:9).map((d,i)=>btn(d,'choose('+i+')').replace('>','>'+icon(d))).join('')+'</div><div class="grid" id="normal">'+input('L','Achsmaß · mm',fmt(len(v),8))+'<div id="ang">'+input('a','° von Nord nach Ost',fmt(Math.atan2(v[1],v[0])/rad,8))+'</div></div><div class="grid" id="delta">'+v.map((x,i)=>input('v'+i,['Δ Nord','Δ Ost','Δ Höhe'][i],fmt(x,8))).join('')+'</div>'+etageFields(index)
+ const endButton=index===p.steps.length?btn('Bogen am Ende','endDialog()','',!index||!!p.steps.at(-1)?.endbogen).replace('>','>'+icon('Etage')):''
+ return '<div class="dirs">'+ways.slice(0,index===p.steps.length&&p.steps.at(-1)?.etage&&desc(p.steps.at(-1).etage.main)==='Versatz'?10:9).map((d,i)=>btn(d,'choose('+i+')').replace('>','>'+icon(d))).join('')+endButton+'</div><div class="grid" id="normal">'+input('L','Achsmaß · mm',fmt(len(v),8))+'<div id="ang">'+input('a','° von Nord nach Ost',fmt(Math.atan2(v[1],v[0])/rad,8))+'</div></div><div class="grid" id="delta">'+v.map((x,i)=>input('v'+i,['Δ Nord','Δ Ost','Δ Höhe'][i],fmt(x,8))).join('')+'</div>'+etageFields(index)
 }
 function choose(i){direction=ways[i];document.querySelectorAll('.dirs button').forEach((b,j)=>b.className=i===j?'on':'');$('etage').hidden=i!==8
  if(i===8)setupAxis()
@@ -671,6 +741,7 @@ function edit(i){
   },400)
  }
  let s=p.steps[i]
+ if(s.endbogen)return endDialog(i)
  $('new').innerHTML=''
  modal('Strecke '+(i+1),controls(s.v,i)+'<div class="row">'+btn('↑ Vor','moveStep('+i+',-1)','',!i)+btn('↓ Zurück','moveStep('+i+',1)','',i===p.steps.length-1)+btn('Löschen','change(q=>q.steps.splice('+i+',1))','bad')+'</div>','putStep('+i+')')
  dlg.stepIndex=i
@@ -761,6 +832,11 @@ function icon(name){
 }
 function tip(html,title){return html.replace('<button','<button title="'+title+'" aria-label="'+title+'"')}
 function stepRow(l,i,m){
+ const e=p.steps[i].endbogen
+ if(e){
+  const title='Bogen '+fmt(m.legs[i-1].bend.a)+'° nach '+(e.dir||desc(l.u))+' · '+(e.ende==='flansch'?'Flansch':'offen')
+  return '<div class="step" data-step="'+i+'"><button class="route grow" onclick="edit('+i+')"><b>'+(i+1)+'</b>'+icon('Etage')+'<span>'+esc(title)+'<br><small>'+fmt(l.L)+' mm</small></span></button></div>'
+ }
  const s=p.steps[i],name=l.etage?'Etage':desc(s.v)
  let title=l.etage?etageName(s.etage):name+' '+fmt(l.L)+' mm'
  let detail=name==='Versatz'?'<small>Δ N / O / H '+s.v.map(x=>fmt(x)).join(' / ')+' · Richtung '+fmt(Math.atan2(l.u[1],l.u[0])/rad)+'° · Steigung '+fmt(Math.asin(l.u[2])/rad)+'°</small>':''
