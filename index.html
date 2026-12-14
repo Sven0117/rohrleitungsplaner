@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rohrleitungsplaner</title>
-<meta name="theme-color" content="#ffffff"><meta name="app-version" content="202612140754">
+<meta name="theme-color" content="#ffffff"><meta name="app-version" content="202612141111">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-32.png"><link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Rohrplaner">
 <!-- Später auf GitHub Pages Manifest verlinken und Service Worker über HTTPS registrieren. -->
@@ -261,7 +261,7 @@ const opts=a=>Object.fromEntries(a.map(x=>[x,x])),sizes=db=>DB[db].rohr.map(x=>'
 function num(id){let s=val(id).replace(',','.');check(/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)&&Number.isFinite(+s),'Zahl eingeben – '+$(id).parentNode.firstChild.textContent);return +s}
 function table(head,rows){return '<table><thead><tr>'+head.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr class="'+(r.bad?'bad':'')+'">'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table>'}
 const line=(a,b,w=2,c='#1f2937',attr='')=>'<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[1]+'" stroke="'+c+'" stroke-width="'+w+'" '+attr+'/>'
-const label=(p,t,n=14)=>'<text x="'+p[0]+'" y="'+(p[1]+5)+'" font-size="'+n+'">'+esc(t)+'</text>'
+const label=(p,t,n=14)=>'<text paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round" x="'+p[0]+'" y="'+(p[1]+5)+'" font-size="'+n+'">'+esc(t)+'</text>'
 function draw(m,W,H,camera){
  const ink='#1f2937',teal='#00797f',grey='#536678',mid=(a,b)=>add(a,add(b,a,-1),.5)
  if(!m.legs.length)return label([W/2,H/2],'Erste Strecke unten oder links anlegen',camera?14:18)
@@ -282,6 +282,11 @@ function draw(m,W,H,camera){
  const overlap=([x,y,w,h],[a,b,u,v])=>Math.abs(x-a)<w+u&&Math.abs(y-b)<h+v
  // Schnitt des Liniensegments mit dem um die Strichstärke erweiterten Rechteck
  function hits([a,b,r],q){
+  if(q.local){
+   let {center,d,w,h}=q.local
+   let local=p=>{let v=add(p,center,-1);return [dot(v,d),dot(v,[-d[1],d[0]])]}
+   return hits([local(a),local(b),r],[0,0,w,h])
+  }
   let lo=0,hi=1
   for(let i=0;i<2;i++){
    let d=b[i]-a[i],s=q[i]-a[i],t=q[i+2]+r
@@ -304,15 +309,20 @@ function draw(m,W,H,camera){
   if(a<-90)a+=180
   ctx.font=size+'px Segoe UI'
   let w=Math.max(ctx.measureText(t).width,String(t).length*(camera?7:9))/2+3,h=size*.55+2,c=Math.abs(dir[0]),s=Math.abs(dir[1])
-  return {q:rect(p,w*c+h*s,w*s+h*c),svg:'<g transform="translate('+p.join(' ')+') rotate('+a+')">'+label([0,0],t,size)+'</g>'}
+  let q=rect(p,w*c+h*s,w*s+h*c)
+  q.local={center:p,d:dir,w,h}
+  return {q,svg:'<g transform="translate('+p.join(' ')+') rotate('+a+')">'+label([0,0],t,size)+'</g>'}
  }
- function choose(options){
+ let firstLabel
+ function choose(options,strict=true){
   let best,score=Infinity
   for(let o of options){
+   if(strict&&(cost(o.q)||o.segs?.some(g=>hits(g,o.q)||used.some((q,i)=>(!i||i>=firstLabel)&&hits(g,q)))))continue
    let value=cost(o.q)+(o.penalty||0)
    if(value<score){score=value;best=o}
    if(!score)break
   }
+  if(!best)return null
   used.push(best.q);notes+=best.svg
   return best
  }
@@ -333,7 +343,10 @@ function draw(m,W,H,camera){
    pipes+='<path d="M'+stop.join(' ')+' Q'+B.join(' ')+' '+C.join(' ')+'" fill="none" stroke="'+ink+'" stroke-width="7"/>'
    lines.push([stop,P,4],[P,C,4])
    circles.push([P,bend.id])
-   if(!legs[i+1].etage&&!(legs[i].etage&&Math.abs(bend.a-legs[i].etage.a)<1e-6)&&Math.abs(bend.a-90)>1e-6)tags.push([B,fmt(bend.a)+'°'])
+   let next=legs[i+1]
+   if(p.showZ&&(Math.abs(u[2])>1e-8||Math.abs(next.u[2])>1e-8))heightTag(B,end)
+   let repeat=i&&legs[i-1].bend&&Math.abs(legs[i-1].bend.a-bend.a)<1e-6&&angle(legs[i-1].u,next.u)===0
+   if(Math.abs(bend.a-90)>1e-6&&!(repeat&&(legs[i].etage||u.filter(x=>Math.abs(x)>1e-8).length>1)))tags.push([B,fmt(bend.a)+'°'])
   }
   for(let f of parts){
    let P=at(f.n?(f.x+f.y)/2:f.x)
@@ -360,15 +373,80 @@ function draw(m,W,H,camera){
   }
   pipes+='</g>'
  })
- // Maßlinien der normalen Strecken bei der Wahl des Etagenverlaufs berücksichtigen.
+ firstLabel=used.length
+ function heightTag(P,point){
+  let h=Math.round(((Number(p.z0)||0)+point[2])*100)/100
+  tags.push([P,'Z '+(h>=0?'+':'')+fmt(h)])
+ }
+ if(p.showZ){
+  heightTag(legs[0].A,legs[0].pt)
+  heightTag(legs.at(-1).B,legs.at(-1).end)
+ }
+ const helper='var(--accent-d)'
+ function guide(a,b,hatch=false){
+  guides+=line(a,b,hatch?.6:1,helper,hatch?'opacity=".7"':'')
+  lines.push([a,b,1])
+ }
+ // Gleiche Anteile auf Grundlinie und Hypotenuse ergeben Parallelen zum Versatz.
+ function hatch(a,c,b){
+  for(let i=1;i<=5;i++){
+   let t=i/10
+   guide(add(a,add(c,a,-1),t),add(a,add(b,a,-1),t),true)
+  }
+ }
+ for(let [i,l] of legs.entries()){
+  let {A,B,pt,end,u,etage:e}=l
+  l.side=1
+  let vectors=e?.axes
+  if(!e){
+   let active=u.map((x,j)=>Math.abs(x)>1e-8?j:-1).filter(j=>j>=0)
+   if(active.length<2)continue
+   let j=active.at(-1)
+   if(active.length===2&&Math.abs(legs[i-1]?.u[j])>.999999)j=active[0]
+   let v=add(end,pt,-1),offset=v.map((x,k)=>k===j?x:0)
+   vectors=[add(v,offset,-1),offset]
+  }
+  let q=pt
+  l.edges=[]
+  for(let v of vectors){
+   if(!len(v))continue
+   let a=project(q)
+   q=add(q,v)
+   let b=project(q)
+   guide(a,b)
+   l.edges.push([a,b,fmt(len(v))])
+  }
+  if(l.edges.length===3){
+   let base=l.edges[2][0]
+   guide(A,base)
+   hatch(A,l.edges[0][1],base)
+   hatch(A,base,B)
+  }else if(l.edges.length===2)hatch(A,l.edges[0][1],B)
+  if(!legs[i-1]?.bend){
+   let a=e?.a??angle(vectors[0],u)
+   if(a>0&&a<89.999999)tags.push([A,fmt(a)+'°'])
+  }
+ }
+ function parallel(a,b,t,offset){
+  let v=add(b,a,-1)
+  if(len(v)<1)return null
+  let d=unit(v),n=[-d[1],d[0]],options=[]
+  for(let r of [offset,offset+6,offset+12,offset+20,offset+28,offset+36,offset+44,offset+52])
+   for(let f of [.5,.36,.64,.22,.78,.08,.92])for(let sign of [1,-1]){
+    let pos=add(add(a,v,f),n,r*sign)
+    options.push({...textAt(pos,t,d),sign})
+   }
+  return choose(options)
+ }
+ for(let l of legs)if(l.edges)for(let edge of l.edges)parallel(...edge,14)
+ for(let l of legs)if(l.edges){
+  let t=fmt(l.L,0)
+  if(l.edges.length<3||len(add(l.B,l.A,-1))>t.length*10+30)
+   l.side=parallel(l.A,l.B,t,20)?.sign||1
+ }
  for(let [i,l] of legs.entries()){
   let {A,B,d,n,L}=l,options=[]
-  if(l.etage)continue
-  if(l.u.filter(x=>Math.abs(x)>1e-8).length>1){
-   let j=Math.abs(l.u[2])>1e-8?2:1,base=[...l.end];base[j]=l.pt[j]
-   l.corner=project(base)
-   l.triangleSide=Math.sign(dot(add(l.corner,A,-1),n))
-  }
+  if(l.edges)continue
   let preferred=l.parts.some(f=>f.extra)?56:38
   for(let dist of [preferred,50,28,62,76,92])for(let sign of [1,-1])for(let axis of axes){
    let k=dot(axis,n)
@@ -376,16 +454,14 @@ function draw(m,W,H,camera){
    let shift=axis.map(v=>v*sign/k),a=add(A,shift,dist),b=add(B,shift,dist)
    let segs=[[a,b,1],...[A,B].map(p=>[add(p,shift,7),add(p,shift,dist+6),1])]
    if(segs.some(([a,b])=>[a,b].some(([x,y])=>x<9||y<9||x>W-9||y>H-9)))continue
-   let next=legs[i+1]
-   let crowded=next?.triangleSide&&dot(next.d,n)*sign>0
-   let penalty=(crowded?5:0)+(sign===l.triangleSide?35:0)+segs.reduce((s,g)=>s+used.filter(q=>hits(g,q)).length*30,0)
    for(let side of [1,-1]){
-    let o=textAt(add(mid(a,b),n,sign*side*15),fmt(L),d,17)
-    options.push({...o,sign,segs,penalty:penalty+(side<0?2:0)+Math.abs(dist-preferred)*.06})
+    let o=textAt(add(mid(a,b),n,sign*side*16),fmt(L),d,17)
+    options.push({...o,sign,segs,penalty:(side<0?2:0)+Math.abs(dist-preferred)*.06})
    }
   }
-  if(!options.length){l.side=1;tags.push([mid(A,B),fmt(L)]);continue}
-  let {sign,segs}=choose(options)
+  let best=choose(options)
+  if(!best){parallel(A,B,fmt(L),22);continue}
+  let {sign,segs}=best
   l.side=sign
   for(let [a,b,r] of segs){guides+=line(a,b,1.4,teal);lines.push([a,b,r])}
   let tick=add(n,d)
@@ -400,75 +476,18 @@ function draw(m,W,H,camera){
     let segs=[[a,b,1],[add(A,n,sign*6),a,1],[add(P,n,sign*6),b,1]]
     let penalty=segs.reduce((s,g)=>s+used.filter(q=>hits(g,q)).length*30,0)
     let center=len(add(b,a,-1))<48?add(b,d,24):mid(a,b)
-    options.push({...textAt(add(center,n,sign*14),(f.k==='Halter'?'ca. ':'')+fmt(f.x),d,15),segs,penalty})
+    options.push({...textAt(add(center,n,sign*16),(f.k==='Halter'?'ca. ':'')+fmt(f.x),d,15),segs,penalty})
    }
-   let {segs}=choose(options)
+   let best=choose(options)
+   if(!best)continue
+   let {segs}=best
    for(let [a,b] of segs){guides+=line(a,b,1.2,teal);lines.push([a,b,1])}
    for(let p of segs[0].slice(0,2))guides+=line(add(p,add(n,d),-4),add(p,add(n,d),4),2,teal)
   }
  }
- // Prüfe die Strichmitte und den Verlauf gegen Rohr, Maße und Einbauteile.
- function routeCost(edges){
-  let score=0
-  for(let [a,b] of edges){
-   let v=add(b,a,-1),length=len(v)
-   score+=used.filter(q=>hits([a,b,1],q)).length*150
-   if(length<=14)continue
-   let d=unit(v),n=[-d[1],d[0]]
-   let local=p=>{let w=add(p,a,-1);return [dot(w,d),dot(w,n)]}
-   let q=[length/2,0,length/2-7,2]
-   for(let [p,t,r] of lines)if(hits([local(p),local(t),r],q))score+=r>=3?80:35
-  }
-  return score
- }
- function parallel(a,b,t,offset){
-  let v=add(b,a,-1),d=len(v)?unit(v):[1,0],n=[-d[1],d[0]]
-  return choose([offset,-offset,offset+12,-offset-12].map(r=>({
-   ...textAt(add(mid(a,b),n,r),t,d),penalty:Math.abs(r)-offset,sign:Math.sign(r)
-  })))
- }
- for(let l of legs){
-  let {A,B,pt,corner:C,etage:e,L,u}=l,edges=[]
-  if(e){
-   function route(order){
-    let p=pt,path=[]
-    for(let i of order){
-     let v=e.axes[i]
-     if(!len(v))continue
-     let next=add(p,v)
-     path.push([project(p),project(next),'ABC'[i]+' '+fmt(len(v))])
-     p=next
-    }
-    path.at(-1)[1]=B
-    return path
-   }
-   edges=route([0,1,2])
-   if(e.axes.slice(1).every(v=>len(v))){
-    let alt=route([0,2,1])
-    // Bei Gleichstand die tiefere Ecke bevorzugen (SVG-y wächst nach unten).
-    let diff=routeCost(alt)-routeCost(edges)
-    if(diff<0||(!diff&&alt.at(-1)[0][1]>edges.at(-1)[0][1]))edges=alt
-   }
-   tags.push([A,fmt(e.a)+'°'])
-  }else if(C){
-   let j=Math.abs(u[2])>1e-8?2:1
-   edges=[[A,C,fmt(L*Math.hypot(...u.filter((_,k)=>k!==j)))],[C,B,fmt(L*Math.abs(u[j]))]]
-   tags.push([A,fmt(Math.asin(Math.min(1,Math.abs(u[j])))/rad)+'°'])
-  }else continue
-  if(e&&!len(e.axes[2])&&edges.length===2){
-   let id=camera?'hatchScreen':'hatchPrint'
-   if(!guides.includes('id="'+id+'"'))guides+='<defs><pattern id="'+id+'" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M0 3H6" stroke="var(--accent-d)"/></pattern></defs>'
-   guides+='<polygon points="'+[A,edges[0][1],B].join(' ')+'" fill="url(#'+id+')" opacity=".25"/>'
-  }
-  for(let [a,b] of edges){
-   guides+=line(a,b,1,'var(--accent-d)');lines.push([a,b,1])
-  }
-  for(let [a,b,t] of edges)parallel(a,b,t,14)
-  if(e)l.side=parallel(A,B,fmt(L,0),20).sign
- }
  function around(P,t,circle){
   let options=[],angle=Math.atan2(P[1]-H/2,P[0]-W/2)
-  for(let r of circle?[35,40,43,30,26]:[26,34,44,55,68,82])for(let j=0;j<24;j++){
+  for(let r of circle?[35,40,43,30,26,52,64,76,88]:[26,34,44,55,68,82])for(let j=0;j<24;j++){
    let a=angle+Math.ceil(j/2)*(j%2?1:-1)*Math.PI/12
    let Q=add(P,[Math.cos(a),Math.sin(a)],r)
    if(!circle){options.push(textAt(Q,t));continue}
@@ -476,8 +495,8 @@ function draw(m,W,H,camera){
    options.push({q:rect(Q,camera?13:15,camera?13:15),leader,penalty:used.some(q=>hits(leader,q)&&!overlap(q,rect(P,1,1)))?20:0,
     svg:'<circle cx="'+Q[0]+'" cy="'+Q[1]+'" r="'+(camera?11:13)+'" fill="white" stroke="'+teal+'" stroke-width="2"/>'+label(Q,t,camera?13:15)})
   }
-  let best=choose(options)
-  if(circle){lines.push(best.leader);guides+=line(P,best.leader[1],1.3)}
+  let best=choose(options)|| (circle&&choose(options,false))
+  if(circle&&!used.slice(firstLabel,-1).some(q=>hits(best.leader,q))){lines.push(best.leader);guides+=line(P,best.leader[1],1.3)}
  }
  for(let [P,t] of circles)around(P,t,true)
  for(let f of m.cuts){
@@ -524,7 +543,7 @@ function gestures(){
  el.onpointerup=e=>{p.delete(e.pointerId);if(hit!=null)edit(+hit);hit=null}
  el.onpointercancel=e=>{p.delete(e.pointerId);hit=null}
 }
-function fresh(){return {id:crypto.randomUUID(),name:'Neue Leitung',project:'',author:'',date:new Date().toLocaleDateString('de-DE'),db:'A2_DIN',size:8,rule:'Auto',r:156,g:0,steps:[]}}
+function fresh(){return {id:crypto.randomUUID(),name:'Neue Leitung',project:'',author:'',date:new Date().toLocaleDateString('de-DE'),db:'A2_DIN',size:8,rule:'Auto',r:156,g:0,z0:0,showZ:false,steps:[]}}
 let library=[],problem='',undo=[],redo=[],tab=0,format='A3',direction='Nord'
 try{library=JSON.parse(localStorage.getItem(key)||'[]');library.forEach(plan)}catch{library=[];problem='Speicher nicht lesbar – Export verwenden.'}
 let p=library[0]||fresh()
@@ -538,14 +557,14 @@ function historyStep(a,b){b.push(p);p=a.pop();save();render()}
 function openLine(q){p=q;undo=[];redo=[];tab=0;render()}
 function modal(t,s,action){dlg.innerHTML='<h2>'+esc(t)+'</h2>'+s+'<footer>'+btn('Abbrechen','dlg.close()')+btn('Übernehmen',action,'primary')+'</footer>';let remove=dlg.querySelector?.('button.bad');if(remove)dlg.querySelector('footer').prepend(remove);dlg.showModal();dlg.scrollTop=0}
 function settings(){
- modal('Leitungsdaten','<div class="grid">'+input('name','Leitung',p.name,false)+input('project','Projekt / Auftrag',p.project,false)+input('author','Bearbeiter',p.author,false)+input('date','Datum',p.date,false)+input('revision','Index',revision(),false)+select('db','Werkstoff / Norm',Object.fromEntries(Object.entries(DB).map(([k,v])=>[k,v.name])),p.db,'refreshSize()')+'<div id="sizeBox">'+select('size','Rohr',sizes(p.db),p.size)+'</div>'+select('rule','Bogenradius',{Auto:'Automatisch',lang:'1,5 × Da',kurz:'1 × Da (kurz)',frei:'Frei in mm'},p.rule)+input('r','Freier Radius',p.r)+input('gap','Spalt je Naht',p.g)+'</div><p>Automatisch bis DN 150 mit 1,5 × Da, ab DN 200 mit Da + 100. Bei Listenwechsel Zielmaße prüfen.</p>','setData()')
+ modal('Leitungsdaten','<div class="grid">'+input('name','Leitung',p.name,false)+input('project','Projekt / Auftrag',p.project,false)+input('author','Bearbeiter',p.author,false)+input('date','Datum',p.date,false)+input('revision','Index',revision(),false)+select('db','Werkstoff / Norm',Object.fromEntries(Object.entries(DB).map(([k,v])=>[k,v.name])),p.db,'refreshSize()')+'<div id="sizeBox">'+select('size','Rohr',sizes(p.db),p.size)+'</div>'+select('rule','Bogenradius',{Auto:'Automatisch',lang:'1,5 × Da',kurz:'1 × Da (kurz)',frei:'Frei in mm'},p.rule)+input('r','Freier Radius',p.r)+input('gap','Spalt je Naht',p.g)+input('z0','Höhe Start (Z)',p.z0??0)+'<label>Höhen Z anzeigen<input type="checkbox" style="width:auto" id="showZ" '+(p.showZ?'checked':'')+'></label>'+'</div><p>Automatisch bis DN 150 mit 1,5 × Da, ab DN 200 mit Da + 100. Bei Listenwechsel Zielmaße prüfen.</p>','setData()')
 }
 function refreshSize(){$('sizeBox').innerHTML=select('size','Rohr',sizes(val('db')),DB[val('db')].rohr.findIndex(x=>x.dn===DB[p.db].rohr[p.size].dn))}
 function setData(){change(q=>{
  for(let k of ['name','project','author','date','rule'])q[k]=val(k)
  check(q.name,'Leitungsname fehlt.')
  if(q.db!==val('db'))for(let s of q.steps)for(let f of s.parts)if(['Reduzierung','T-Stück'].includes(f.k))f.size=DB[val('db')].rohr.findIndex(x=>x.dn===DB[q.db].rohr[f.size].dn)
- Object.assign(q,{db:val('db'),size:+val('size'),r:num('r'),g:num('gap')})
+ Object.assign(q,{db:val('db'),size:+val('size'),r:num('r'),g:num('gap'),z0:num('z0'),showZ:$('showZ').checked})
  let index=val('revision')||'A'
  plan(q)
  revisions.set(q.id,index)
@@ -745,6 +764,7 @@ function stepRow(l,i,m){
  const s=p.steps[i],name=l.etage?'Etage':desc(s.v)
  let title=l.etage?etageName(s.etage):name+' '+fmt(l.L)+' mm'
  let detail=name==='Versatz'?'<small>Δ N / O / H '+s.v.map(x=>fmt(x)).join(' / ')+' · Richtung '+fmt(Math.atan2(l.u[1],l.u[0])/rad)+'° · Steigung '+fmt(Math.asin(l.u[2])/rad)+'°</small>':''
+ if(l.etage)detail='<small>Mitte–Mitte '+fmt(l.L,0)+' mm</small>'
  return '<div class="step" data-step="'+i+'"><div class="row"><button class="route grow" onclick="edit('+i+')"><b>'+(i+1)+'</b>'+icon(name)+'<span>'+esc(title)+'<br>'+detail+'</span></button>'+
  tip(btn('＋ Teil','fitting('+i+')','part'),'Teil hinzufügen')+'</div><div class="chips">'+
  s.parts.map((f,j)=>btn(f.k+locationText(f,i,m)+(f.k==='T-Stück'?' · '+f.d:''),'fitting('+i+','+j+')').replace('>','>'+icon(f.k))).join('')+'</div></div>'
