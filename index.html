@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rohrleitungsplaner</title>
-<meta name="theme-color" content="#ffffff"><meta name="app-version" content="202612140750">
+<meta name="theme-color" content="#ffffff"><meta name="app-version" content="202612140752">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-32.png"><link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Rohrplaner">
 <!-- Später auf GitHub Pages Manifest verlinken und Service Worker über HTTPS registrieren. -->
@@ -919,7 +919,5 @@ function calculate(){
  }catch(e){$('result').textContent=e.message}
 }
 render()
-</script></html>
-
-
-
+</script><script>/*Handy-App: offline über Service Worker, nur online (https)*/if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js');</script>
+</html>
